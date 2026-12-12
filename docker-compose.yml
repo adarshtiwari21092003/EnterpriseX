@@ -1,4 +1,4 @@
-services:
+﻿services:
   postgres:
     image: postgres:16-alpine
     environment:
@@ -35,7 +35,10 @@ services:
       redis: { condition: service_healthy }
 
   web:
-    build: ./apps/web
+    build:
+      context: ./apps/web
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:4000/api/v1
     environment:
       NEXT_PUBLIC_API_URL: http://localhost:4000/api/v1
     ports: ["3000:3000"]
@@ -52,3 +55,4 @@ services:
 
 volumes:
   postgres_data:
+
