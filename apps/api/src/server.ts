@@ -1,4 +1,4 @@
-import 'dotenv/config';
+﻿import 'dotenv/config';
 import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -62,15 +62,92 @@ router.get('/health/database', async (_req, res) => {
     return fail(res, 503, 'DATABASE_UNAVAILABLE', 'Database connection is unavailable.');
   }
 });
+router.post('/auth/register', async (req,res) => {
+  const schema = z.object({
+    name: z.string().trim().min(2).max(100),
+    email: z.string().trim().email().max(160),
+    password: z.string().min(8).max(72)
+  });
+
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    return fail(res,400,'VALIDATION_ERROR','Enter a valid name, email and password (minimum 8 characters).');
+  }
+
+  try {
+    const email = parsed.data.email.toLowerCase();
+
+    const existing = await prisma.user.findUnique({
+      where: { email }
+    });
+
+    if (existing) {
+      return fail(res,409,'EMAIL_EXISTS','An account with this email already exists.');
+    }
+
+    const passwordHash = await bcrypt.hash(parsed.data.password,12);
+
+    const created = await prisma.user.create({
+      data: {
+        name: parsed.data.name,
+        email,
+        passwordHash,
+        role: 'SALES'
+      },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role: true
+      }
+    });
+
+    const token = jwt.sign(created,process.env.JWT_SECRET || 'local-only-change-me',{expiresIn:'8h'});
+
+    return ok(res,{token,user:created},201);
+  } catch(error:any) {
+    if (error.code === 'P2002') {
+      return fail(res,409,'EMAIL_EXISTS','An account with this email already exists.');
+    }
+    console.error('REGISTRATION_ERROR',error);
+    return fail(res,500,'REGISTRATION_FAILED','Unable to create your account.');
+  }
+});
 router.post('/auth/login', async (req,res) => {
   const schema=z.object({email:z.string().email(),password:z.string().min(8)});
   const parsed=schema.safeParse(req.body); if(!parsed.success) return fail(res,400,'VALIDATION_ERROR','Enter a valid email and password.');
-  const user=demoUsers.find(u=>u.email.toLowerCase()===parsed.data.email.toLowerCase());
-  const expected=process.env.DEMO_ADMIN_PASSWORD;
-  const valid=user && (user.role!=='ADMIN' || parsed.data.password===expected);
-  if(!valid) return fail(res,401,'INVALID_CREDENTIALS','Email or password is incorrect.');
-  const token=jwt.sign(user,process.env.JWT_SECRET || 'local-only-change-me',{expiresIn:'8h'});
-  ok(res,{token,user});
+  const email = parsed.data.email.toLowerCase();
+
+  try {
+    const dbUser = await prisma.user.findUnique({ where: { email } });
+
+    if (dbUser) {
+      const valid = await bcrypt.compare(parsed.data.password,dbUser.passwordHash);
+      if (!valid) return fail(res,401,'INVALID_CREDENTIALS','Email or password is incorrect.');
+
+      const user = {
+        id: dbUser.id,
+        name: dbUser.name,
+        email: dbUser.email,
+        role: dbUser.role
+      };
+
+      const token = jwt.sign(user,process.env.JWT_SECRET || 'local-only-change-me',{expiresIn:'8h'});
+      return ok(res,{token,user});
+    }
+
+    const demoUser = demoUsers.find(u=>u.email.toLowerCase()===email);
+    const expected = process.env.DEMO_ADMIN_PASSWORD;
+    const valid = demoUser && (demoUser.role!=='ADMIN' || parsed.data.password===expected);
+
+    if (!valid) return fail(res,401,'INVALID_CREDENTIALS','Email or password is incorrect.');
+
+    const token = jwt.sign(demoUser,process.env.JWT_SECRET || 'local-only-change-me',{expiresIn:'8h'});
+    return ok(res,{token,user:demoUser});
+  } catch(error) {
+    console.error('LOGIN_ERROR',error);
+    return fail(res,500,'LOGIN_FAILED','Unable to sign in.');
+  }
 });
 router.get('/auth/me',auth,(req,res)=>ok(res,(req as any).user));
 router.get('/dashboard/summary',auth,async(req,res)=>{
@@ -96,7 +173,7 @@ router.get('/dashboard/summary',auth,async(req,res)=>{
 
     return ok(res,{
       metrics:[
-        {label:'Total revenue',value:report.revenue,change:'Paid sales orders · Live',tone:'positive'},
+        {label:'Total revenue',value:report.revenue,change:'Paid sales orders Â· Live',tone:'positive'},
         {label:'Open purchase orders',value:report.open_purchase_orders,change:'Pending approval or approved',tone:'neutral'},
         {label:'Inventory value',value:report.inventory_value,change:'Current stock valuation',tone:'warning'},
         {label:'Outstanding invoices',value:report.outstanding_invoices,change:'Unpaid invoice balance',tone:'neutral'}
@@ -750,3 +827,4 @@ app.use((err:any,_req:Request,res:Response,_next:NextFunction)=>{ console.error(
 const port=Number(process.env.PORT||4000);
 if(require.main===module) app.listen(port,()=>console.log(`EnterpriseX API listening on ${port}`));
 export default app;
+
